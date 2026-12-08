@@ -1,5 +1,6 @@
 import { vocabulary } from '../data/vocabulary.js';
 import { prompts } from '../data/prompts.js';
+import { initSuno } from './suno.js';
 
 const $ = (q) => document.querySelector(q);
 const STORE = { words:'hakka-studio-words-v1', saved:'hakka-studio-saved-v1' };
@@ -20,4 +21,4 @@ function generate(){const theme=$('#theme').value,genre=$('#genre').value,mood=$
 $('#search-input').oninput=renderSearch;$('#search-input').onkeydown=e=>{if(e.key==='Enter')renderSearch()};$('#search-clear').onclick=()=>{$('#search-input').value='';renderSearch()};$('#quick-chips').onclick=e=>{const b=e.target.closest('[data-word]');if(b){$('#search-input').value=b.dataset.word;renderSearch()}};$('#randomize').onclick=()=>{['theme','genre','mood','language','voice'].forEach(id=>{$('#'+id).selectedIndex=Math.floor(Math.random()*$('#'+id).options.length)});toast('隨機靈感已準備好')};$('#generate').onclick=generate;$('#filter-theme').onchange=renderPrompts;$('#filter-genre').onchange=renderPrompts;$('#reset-filters').onclick=()=>{$('#filter-theme').value='';$('#filter-genre').value='';renderPrompts()};$('#menu-toggle').onclick=()=>$('#nav').classList.toggle('open');$('#nav').querySelectorAll('a').forEach(a=>a.onclick=()=>$('#nav').classList.remove('open'));
 for(const [id,key,label] of [['filter-theme','theme','全部主題'],['filter-genre','genre','全部曲風']])$('#'+id).insertAdjacentHTML('beforeend',[...new Set(prompts.map(p=>p[key]))].map(v=>`<option value="${v}">${v}</option>`).join(''));
 const observer=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting)$('#nav').querySelectorAll('a').forEach(a=>a.classList.toggle('active',a.hash==='#'+e.target.id))}),{rootMargin:'-35% 0px -55% 0px'});document.querySelectorAll('main section[id]').forEach(s=>observer.observe(s));
-renderQuick();renderSearch();renderSaved();renderPrompts();persist();
+renderQuick();renderSearch();renderSaved();renderPrompts();persist();initSuno();
