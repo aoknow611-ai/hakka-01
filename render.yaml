@@ -1,0 +1,6 @@
+services:
+  - type: web
+    name: hakka-songwriting-studio
+    runtime: static
+    buildCommand: echo "Static site ready"
+    staticPublishPath: .
