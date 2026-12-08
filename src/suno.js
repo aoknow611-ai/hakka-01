@@ -1,72 +1,46 @@
-import { vocabulary } from '../data/vocabulary.js';
+import { convertText, formatSuno, loadHakkaDictionary } from './utils/hakkaToSuno.js';
 
-const $ = (selector, root=document) => root.querySelector(selector);
-const STORE = 'hakka-suno-pronunciation-v1';
-const DEFAULTS = {
-  '天光':{four:'tyen-gwong',hailu:'tyen-gong'},'你好':{four:'ngi-ho',hailu:'ngi-ho'},
-  '感謝':{four:'gam-chia',hailu:'gam-chia'},'山歌':{four:'san-go',hailu:'san-go'},
-  '思念':{four:'sii-ngiam',hailu:'si-ngiam'},'回家':{four:'fui-ga',hailu:'fui-ga'},
-  '日頭':{four:'ngid-teu',hailu:'ngid-teu'},'月光':{four:'ngied-gong',hailu:'ngied-gong'},
-  '屋下':{four:'vuk-ha',hailu:'vuk-ha'},'風行':{four:'fung-hang',hailu:'fung-hang'}
-};
-const TAGS=['[Soft Vocal]','[Harmonies]','[Acoustic Break]','[Build Up]'];
-const SECTIONS=['[Intro]','[Verse 1]','[Pre-Chorus]','[Chorus]','[Verse 2]','[Bridge]','[Outro]'];
-let lastOutput, mode='compare', dialect='four', spelling='roman';
-const escapeHtml=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-function readDict(){try{return {...DEFAULTS,...JSON.parse(localStorage.getItem(STORE)||'{}')}}catch{return {...DEFAULTS}}}
-function writeDict(dict){localStorage.setItem(STORE,JSON.stringify(dict))}
-function syllabify(line){
-  const dict=readDict(), keys=Object.keys(dict).sort((a,b)=>b.length-a.length);
-  let rest=line, pieces=[];
-  while(rest){const hit=keys.find(k=>rest.startsWith(k));if(hit){pieces.push({han:hit,pron:dict[hit][dialect]||dict[hit].four||hit});rest=rest.slice(hit.length);continue}
-    const first=[...rest][0]; if(/\\s/.test(first)){pieces.push({han:first,pron:' '});rest=rest.slice(first.length);continue}
-    const known=Object.values(dict).find(v=>v.char===first);pieces.push({han:first,pron:known?.[dialect]||known?.four||first});rest=rest.slice(first.length);
-  }
-  return pieces;
+const $=(s,root=document)=>root.querySelector(s), STORE='hakka-suno-pronunciation-v2';
+let dictionary, dialect='four', spelling='cyrillic', mode='compare', observer;
+const example='[Verse]\n亻厓係客家人\n世世代代講客話';
+const escape=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function customDict(){try{return JSON.parse(localStorage.getItem(STORE)||'{}')}catch{return {}}}
+function saveDict(dict){localStorage.setItem(STORE,JSON.stringify(dict))}
+function toast(s){const e=$('#toast');if(e){e.textContent=s;e.classList.add('show');setTimeout(()=>e.classList.remove('show'),2200)}}
+function copy(text){const done=()=>toast('已複製 Suno 純演唱文本');if(navigator.clipboard?.writeText)navigator.clipboard.writeText(text).then(done).catch(()=>fallbackCopy(text));else fallbackCopy(text)}
+function fallbackCopy(text){const t=document.createElement('textarea');t.value=text;document.body.append(t);t.select();document.execCommand('copy');t.remove();toast('已複製 Suno 純演唱文本')}
+function converted(line){const custom=customDict(),words={...dictionary.words};for(const [term,value] of Object.entries(custom)){if(value&&typeof value==='object'&&(value.four||value.hailu))words[term]={four:value.four||value.hailu,hailu:value.hailu||value.four}}return formatSuno(line,{dictionary:{...dictionary,words},dialect,spelling,custom})}
+function mountTestPanel(){
+ const area=$('.idea-area');if(!area||$('.hakka-converter',area))return;
+ const panel=document.createElement('section');panel.className='hakka-converter';panel.innerHTML=`<div class="suno-head"><div><span class="suno-kicker">HAKKA → SUNO / LIVE CONVERTER</span><h4>客語歌詞／拼音即時轉 Suno 拼寫</h4><p>支援客語漢字或臺灣客語拼音；未收錄字詞會保留原字並標示待微調。</p></div><button class="use-example" type="button">代入範例</button></div><div class="converter-options"><label>腔調<select class="converter-dialect"><option value="four">四縣腔（含苗栗腔提示）</option><option value="hailu">海陸腔</option></select></label><label>防雷拼寫<select class="converter-spelling"><option value="cyrillic">пh／цh 混合拼寫</option><option value="bhh">bhh 送氣拼寫</option></select></label></div><textarea class="converter-input" aria-label="輸入客語歌詞或拼音" placeholder="輸入客語漢字或客語拼音…"></textarea><div class="converter-result" aria-live="polite"></div><div class="converter-footer"><a href="https://gohakka.org/" target="_blank" rel="noopener noreferrer">查詢未收錄詞彙：GoHakka 客語辭典 ↗</a><button class="copy-clean" type="button">複製 Suno 純演唱文本</button></div><details class="pronunciation-dict"><summary>自訂發音字典｜逐字微調後會自動儲存</summary><form class="pron-form"><label>客語字詞<input name="word" required placeholder="例如：毋"></label><label>四縣腔拼音<input name="four" required placeholder="例如：mˇ"></label><label>海陸腔拼音<input name="hailu" placeholder="選填"></label><label>Suno 近似拼寫<input name="suno" placeholder="選填，例如：음"></label><button type="submit">儲存詞條</button></form><div class="dict-entries"></div></details>`;
+ area.insertBefore(panel,$('#idea-output',area));
+ const input=$('.converter-input',panel),result=$('.converter-result',panel);
+ const render=()=>{const lines=input.value.split(/\n/);result.innerHTML=lines.map((line,i)=>{if(!line)return '<div class="conversion-row blank-row"></div>';if(/^\s*\[/.test(line))return `<div class="conversion-section-tag">${escape(line)}</div>`;const c=converted(line),pinyin=c.segments.map(x=>x.pinyin||'［待校對］').join(' '),classes=c.hasPending?'pending':'';return `<article class="conversion-row ${classes}"><div class="conversion-source"><span>客語原文</span><div>${escape(line)}</div></div><div class="conversion-pinyin"><span>${dialect==='four'?'四縣':'海陸'}腔拼音</span><div>${escape(pinyin)}</div></div><div class="conversion-suno"><span>Suno 演唱拼寫 · 可點擊微調</span><div contenteditable="true" spellcheck="false" data-line="${i}">${escape(c.text)}</div>${c.hasPending?'<small>含未收錄字詞：保留原字，請校對或補入自訂字典。</small>':''}</div></article>`}).join('');result.querySelectorAll('[contenteditable]').forEach(el=>el.addEventListener('blur',()=>{const line=lines[Number(el.dataset.line)]?.trim(),pron=el.textContent.trim();if(line&&pron){const d=customDict();d[line]={...(d[line]||{}),suno:pron};saveDict(d);renderEntries()}}));};
+ const renderEntries=()=>{const host=$('.dict-entries',panel),d=customDict(),entries=Object.entries(d);host.innerHTML=entries.length?entries.map(([k,v])=>`<div>${escape(k)} → ${escape(v.four||'—')} / ${escape(v.hailu||v.four||'—')}　${v.suno?`· ${escape(v.suno)}`:''}</div>`).join(''):'<small>尚無自訂詞條</small>'};
+ input.addEventListener('input',render);$('.converter-dialect',panel).onchange=e=>{dialect=e.target.value;render();refreshGenerated();refreshQueryResult()};$('.converter-spelling',panel).onchange=e=>{spelling=e.target.value;render();refreshGenerated();refreshQueryResult()};
+ $('.use-example',panel).onclick=()=>{input.value=example;render()};$('.copy-clean',panel).onclick=()=>copy(input.value.split(/\n/).map(line=>/^\s*\[/.test(line)?line:converted(line).text).join('\n'));
+ $('.pron-form',panel).onsubmit=e=>{e.preventDefault();const f=Object.fromEntries(new FormData(e.currentTarget)),d=customDict();d[f.word]={four:f.four,hailu:f.hailu||f.four,...(f.suno?{suno:f.suno}:{})};saveDict(d);e.currentTarget.reset();render();renderEntries();refreshGenerated();toast('自訂發音已儲存')};renderEntries();
 }
-function transliterate(pieces){return pieces.map(p=>{
-  let text=p.pron;
-  if(spelling==='kana') text=text.toLowerCase().replace(/ng/g,'ング').replace(/ch/g,'チ').replace(/sh/g,'シ').replace(/si/g,'シ').replace(/ii/g,'イー').replace(/a/g,'ア').replace(/e/g,'エ').replace(/i/g,'イ').replace(/o/g,'オ').replace(/u/g,'ウ').replace(/-/g,'・');
-  if(spelling==='mix') text=text.toLowerCase().replace(/ng/g,'ng').replace(/ch/g,'ch').replace(/ii/g,'ii');
-  return text;
-}).join(spelling==='kana'?' ':' ')}
-function songLines(idea){
- const raw=($('.lyric-draft',idea)?.textContent||'').split(/\n/).map(x=>x.trim()).filter(Boolean);
- const line=i=>raw[i%Math.max(raw.length,1)]||'天光慢慢開';
- return [
-  {tag:'[Intro]',text:'(Instrumental, warm acoustic guitar)'},
-  {tag:'[Verse 1]',text:line(0)},
-  {tag:'[Pre-Chorus]',text:line(1)},
-  {tag:'[Chorus]',text:line(2)},
-  {tag:'[Verse 2]',text:line(1)},
-  {tag:'[Bridge]',text:line(2)},
-  {tag:'[Outro]',text:'(Instrumental, gentle fade)'}
- ];
+function songSections(idea){const lines=$('.lyric-draft',idea)?.textContent.split(/\n/).map(s=>s.trim()).filter(Boolean)||[];const pick=i=>lines[i%Math.max(lines.length,1)]||'天光慢慢開';return [{tag:'[Intro]',text:'(Instrumental, warm acoustic guitar)'},{tag:'[Verse 1]',text:pick(0)},{tag:'[Pre-Chorus]',text:pick(1)},{tag:'[Chorus]',text:pick(2)},{tag:'[Verse 2]',text:pick(1)},{tag:'[Bridge]',text:pick(2)},{tag:'[Outro]',text:'(Instrumental, gentle fade)'}]}
+function renderGenerated(idea){
+ const plan=$('.ai-plan',idea),draft=$('.lyric-draft',idea);if(!plan||!draft||$('.suno-lyrics',idea))return;
+ const box=document.createElement('section');box.className='suno-lyrics';box.innerHTML=`<div class="suno-head"><div><span class="suno-kicker">SUNO LYRICS FORMAT</span><h4>歌詞拼音與諧音轉寫</h4><p>漢字、拼音與演唱拼寫逐段對照；可直接點擊發音欄微調。</p></div><button class="copy-suno" type="button">複製 Suno 純演唱文本</button></div><div class="suno-controls"><label>客語腔調<select class="song-dialect"><option value="four">四縣腔</option><option value="hailu">海陸腔</option></select></label><label>防雷拼寫<select class="song-spelling"><option value="cyrillic">пh／цh</option><option value="bhh">bhh</option></select></label><div class="mode-switch"><button type="button" data-mode="compare" class="selected">顯示對照</button><button type="button" data-mode="suno">純 Suno 發音</button></div></div><div class="suno-lines"></div><div class="suno-pending-note">未知字會保留漢字並提示待微調；可使用上方即時轉換框、GoHakka 或自訂發音字典補入拼音。</div>`;
+ draft.insertAdjacentElement('afterend',box);
+ const tags=document.createElement('div');tags.className='suno-tag-helper';tags.innerHTML=`<h4>Suno Style Prompt 與 Meta Tags</h4><p>選取唱腔／段落標籤，一鍵插入純 Suno 歌詞。</p><div class="tag-options">${['[Soft Vocal]','[Harmonies]','[Acoustic Break]','[Build Up]'].map(t=>`<label><input type="checkbox" value="${t}"> ${t}</label>`).join('')}</div><button type="button" class="insert-tags">插入已選標籤</button>`;plan.before(tags);
+ const list=$('.suno-lines',box);
+ const render=()=>{list.innerHTML=songSections(idea).map((section,index)=>{if(section.text.startsWith('(Instrumental'))return `<article class="suno-line"><h5>${section.tag}</h5><div class="suno-col"><span>伴奏段落說明</span><div contenteditable="true" data-i="${index}" class="instrumental-edit">${escape(section.text)}</div></div></article>`;const c=converted(section.text),p=c.segments.map(x=>x.pinyin||'［待校對］').join(' ');return `<article class="suno-line"><h5>${section.tag}</h5><div class="suno-columns ${mode==='suno'?'suno-only':''}"><div class="suno-col han-col"><span>客語漢字 · ${dialect==='four'?'四縣腔':'海陸腔'}</span><div>${escape(section.text)}</div></div><div class="suno-col pinyin-col"><span>標準拼音</span><div>${escape(p)}</div></div><div class="suno-col pronunciation-col"><span>Suno 演唱拼寫 · 可微調</span><div contenteditable="true" spellcheck="false" class="pron-edit" data-i="${index}">${escape(c.text)}</div>${c.hasPending?'<small>有詞未收錄，請補拼音。</small>':''}</div></div></article>`}).join('');list.querySelectorAll('.pron-edit').forEach(el=>el.addEventListener('blur',()=>{const sec=songSections(idea)[Number(el.dataset.i)],d=customDict();d[sec.text]={...(d[sec.text]||{}),suno:el.textContent.trim()};saveDict(d)}))};
+ render();$('.song-dialect',box).onchange=e=>{dialect=e.target.value;render();const sel=$('.converter-dialect');if(sel)sel.value=dialect};$('.song-spelling',box).onchange=e=>{spelling=e.target.value;render();const sel=$('.converter-spelling');if(sel)sel.value=spelling};
+ box.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>{mode=b.dataset.mode;box.querySelectorAll('[data-mode]').forEach(x=>x.classList.toggle('selected',x===b));render()});
+ $('.copy-suno',box).onclick=()=>{const output=songSections(idea).map((s,i)=>{const edit=box.querySelector(`.pron-edit[data-i="${i}"],.instrumental-edit[data-i="${i}"]`);return `${s.tag}\n${edit?.textContent.trim()||converted(s.text).text}`});const meta=$('.suno-meta-line span');copy([meta?.textContent.trim(),...output].filter(Boolean).join('\n\n'))};
+ $('.insert-tags',tags).onclick=()=>{const chosen=[...tags.querySelectorAll('input:checked')].map(x=>x.value);if(!chosen.length){toast('請先勾選標籤');return}const meta=document.createElement('div');meta.className='suno-meta-line';meta.innerHTML=`<b>[Meta Tags]</b><span contenteditable="true">${chosen.join(' ')}</span>`;box.insertBefore(meta,list);toast('標籤已加入 Suno 輸出')};
 }
-function mount(idea){
- if(!idea||idea===lastOutput)return;lastOutput=idea;
- const draft=$('.lyric-draft',idea), plan=$('.ai-plan',idea);if(!draft||!plan)return;
- const lyrics=document.createElement('section');lyrics.className='suno-lyrics';lyrics.innerHTML=`<div class="suno-head"><div><span class="suno-kicker">SUNO LYRIC WORKSPACE</span><h4>歌詞拼音與諧音轉寫</h4><p>諧音是可編輯的發音草稿；實際咬字請依腔調聆聽校正。</p></div><button type="button" class="copy-suno">複製 Suno 專用歌詞</button></div><div class="suno-controls"><label>客語腔調<select class="dialect"><option value="four">四縣腔</option><option value="hailu">海陸腔</option></select></label><label>諧音拼寫<select class="spelling"><option value="roman">英文＋羅馬字近似</option><option value="kana">日文片假名輔助</option><option value="mix">多語混合諧音</option></select></label><div class="mode-switch"><button type="button" data-mode="compare" class="selected">顯示對照</button><button type="button" data-mode="suno">純 Suno 發音</button></div></div><div class="suno-lines"></div><div class="pronunciation-dict"><details><summary>Pronunciation Tweaker｜自訂發音字典</summary><form class="pron-form"><label>客語字詞<input name="word" required placeholder="例如：天光"></label><label>四縣近似拼法<input name="four" required placeholder="例如：tyen-gwong"></label><label>海陸近似拼法<input name="hailu" placeholder="選填；預設沿用四縣"></label><button type="submit">儲存發音</button></form><div class="dict-entries"></div></details></div>`;
- draft.insertAdjacentElement('afterend',lyrics);
- const tagbox=document.createElement('div');tagbox.className='suno-tag-helper';tagbox.innerHTML=`<h4>Suno Style Prompt 與 Meta Tags</h4><p>選取唱腔／段落標籤後，插入到上方 Suno 歌詞格式。</p><div class="tag-options">${TAGS.map(t=>`<label><input type="checkbox" value="${t}"> ${t}</label>`).join('')}</div><button type="button" class="insert-tags">插入已選標籤</button>`;
- plan.insertAdjacentElement('beforebegin',tagbox);
- const render=()=>{
-  const lines=songLines(idea), container=$('.suno-lines',lyrics),dict=readDict();
-  container.innerHTML=lines.map((item,i)=>{if(item.text.startsWith('(Instrumental'))return `<article class="suno-line"><h5>${item.tag}</h5><div class="suno-col"><span>伴奏提示</span><div class="instrumental-edit" contenteditable="true" data-index="${i}">${escapeHtml(item.text)}</div></div></article>`;
-   const pieces=syllabify(item.text),roman=transliterate(pieces),han=escapeHtml(item.text),pron=escapeHtml(roman),phon=pieces.map(x=>vocabulary.find(v=>v.term===x.han)?.[dialect]||'（待校對）').join(' ');
-   return `<article class="suno-line" data-index="${i}"><h5>${item.tag}</h5><div class="suno-columns ${mode==='suno'?'suno-only':''}"><div class="suno-col han-col"><span>客語漢字 · ${dialect==='four'?'四縣腔':'海陸腔'}</span><div>${han}</div></div><div class="suno-col pinyin-col"><span>拼音校對 · ${dialect==='four'?'四縣':'海陸'}</span><div>${escapeHtml(phon)}</div></div><div class="suno-col pronunciation-col"><span>發音拼寫 · 點擊可微調</span><div class="pron-edit" contenteditable="true" spellcheck="false" data-index="${i}">${pron}</div></div></div></article>`;
-  }).join('');
-  container.querySelectorAll('.pron-edit').forEach(el=>el.addEventListener('blur',()=>{const line=songLines(idea)[Number(el.dataset.index)];const edited=el.textContent.trim();if(line?.text&&edited){const d=readDict();d[line.text]={...(d[line.text]||{}),[dialect]:edited};writeDict(d);renderDict()}}));
-  container.querySelectorAll('.instrumental-edit').forEach(el=>el.addEventListener('input',()=>{}));
- };
- const renderDict=()=>{const host=$('.dict-entries',lyrics),d=readDict(),entries=Object.entries(d).filter(([k])=>!DEFAULTS[k]);host.innerHTML=entries.length?entries.map(([w,v])=>`<div>${escapeHtml(w)} → ${escapeHtml(v.four||'—')} / ${escapeHtml(v.hailu||v.four||'—')}</div>`).join(''):'<small>尚無自訂詞條；編輯歌詞發音後會自動記錄。</small>'};
- render();renderDict();
- $('.dialect',lyrics).onchange=e=>{dialect=e.target.value;render()};$('.spelling',lyrics).onchange=e=>{spelling=e.target.value;render()};
- lyrics.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>{mode=b.dataset.mode;lyrics.querySelectorAll('[data-mode]').forEach(x=>x.classList.toggle('selected',x===b));render()});
- $('.pron-form',lyrics).onsubmit=e=>{e.preventDefault();const f=Object.fromEntries(new FormData(e.currentTarget)),d=readDict();d[f.word]={four:f.four,hailu:f.hailu||f.four};writeDict(d);e.currentTarget.reset();render();renderDict()};
- $('.copy-suno',lyrics).onclick=()=>{const text=songLines(idea).map((item,i)=>{const edit=lyrics.querySelector(`[data-index="${i}"].pron-edit`)||lyrics.querySelector(`[data-index="${i}"].instrumental-edit`);const pieces=transliterate(syllabify(item.text));return `${item.tag}\n${edit?.textContent.trim()||pieces}`}).join('\n\n');const meta=$('.suno-meta-line span',lyrics)?.textContent.trim();navigator.clipboard.writeText(meta?`${meta}\n\n${text}`:text).then(()=>toast('已複製 Suno 專用歌詞')).catch(()=>fallbackCopy(meta?`${meta}\n\n${text}`:text))};
- $('.insert-tags',tagbox).onclick=()=>{const chosen=[...tagbox.querySelectorAll('input:checked')].map(x=>x.value);if(!chosen.length){toast('請先選擇要插入的標籤');return}const tagLine=document.createElement('div');tagLine.className='suno-meta-line';tagLine.innerHTML=`<b>[Suno Meta Tags]</b><span contenteditable="true">${chosen.join(' ')}</span>`;lyrics.insertBefore(tagLine,lyrics.querySelector('.suno-lines'));toast('已插入可編輯的 Meta Tags')};
+function mountQueryResult(){const card=$('#results .result-card');if(!card||$('.query-suno-result',card))return;const term=$('.result-head h3',card)?.textContent.trim();if(!term)return;const c=converted(term),section=document.createElement('section');section.className='query-suno-result';section.innerHTML=`<div><span>客語詞條轉 Suno 發音 · ${dialect==='four'?'四縣腔':'海陸腔'}</span><b class="query-pinyin">${escape(c.segments.map(x=>x.pinyin||'［待校對］').join(' '))}</b><div class="query-pron" contenteditable="true" spellcheck="false">${escape(c.text)}</div>${c.hasPending?'<small>含未收錄字詞，請校對或補入字典。</small>':''}</div><button type="button" class="query-copy">複製拼寫</button>`;$('.sound-grid',card)?.insertAdjacentElement('afterend',section);$('.query-pron',section).onblur=()=>{const d=customDict();d[term]={...(d[term]||{}),suno:$('.query-pron',section).textContent.trim()};saveDict(d)};$('.query-copy',section).onclick=()=>copy($('.query-pron',section).textContent.trim())}
+function refreshQueryResult(){const section=$('#results .query-suno-result');if(section){section.remove();mountQueryResult()}}
+function refreshGenerated(){const idea=$('#idea-output .generated-idea');if(idea){$('.suno-lyrics',idea)?.remove();$('.suno-tag-helper',idea)?.remove();renderGenerated(idea)}}
+export async function initSuno(){
+ try{dictionary=await loadHakkaDictionary()}catch(e){console.error(e);return}
+ mountTestPanel();mountQueryResult();
+ const target=$('#idea-output'),queryTarget=$('#results');if(queryTarget&&!observer){new MutationObserver(mountQueryResult).observe(queryTarget,{childList:true,subtree:true})}if(!target)return;
+ if(!observer){observer=new MutationObserver(()=>{const idea=target.querySelector('.generated-idea');if(idea)renderGenerated(idea)});observer.observe(target,{childList:true,subtree:true})}
+ const current=target.querySelector('.generated-idea');if(current)renderGenerated(current);
 }
-function fallbackCopy(text){const t=document.createElement('textarea');t.value=text;document.body.append(t);t.select();document.execCommand('copy');t.remove();toast('已複製 Suno 專用歌詞')}
-function toast(text){const el=$('#toast');if(el){el.textContent=text;el.classList.add('show');setTimeout(()=>el.classList.remove('show'),2200)}}
-export function initSuno(){const target=$('#idea-output');if(!target)return;new MutationObserver(()=>mount(target.querySelector('.generated-idea'))).observe(target,{childList:true,subtree:true});mount(target.querySelector('.generated-idea'))}
